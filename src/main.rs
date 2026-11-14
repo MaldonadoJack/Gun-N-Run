@@ -22,6 +22,9 @@ const CROSSHAIR_LINE_LENGTH: f32 = 12.0;
 const CROSSHAIR_NORMAL_GAP: f32 = 8.0;
 const CROSSHAIR_AIM_GAP: f32 = 3.0;
 const HIT_MARKER_DURATION: f32 = 0.15;
+const TRACER_DURATION: f32 = 0.03;
+const MUZZLE_OFFSET: Vec3 = Vec3::new(0.35, -0.25, -1.0);
+const GUN_MODEEL_OFFSET: Vec3 = Vec3::new(0.35, -0.3, -0.7);
 
 fn main() {
     App::new()
@@ -29,9 +32,10 @@ fn main() {
         brightness: 10000.0,
         ..default()
     })
-    .insert_resource(ClearColor(Color::linear_rgb(0.83, 0.96, 0.96)))
+    .insert_resource(ClearColor(Color::linear_rgb(0.035, 0.06, 0.12)))
     .insert_resource(AimState::default())
     .insert_resource(HitMarkerState::default())
+    .insert_resource(TracerState::default())
 
     .add_plugins(DefaultPlugins)
     .add_plugins(PhysicsPlugins::default())
@@ -40,23 +44,11 @@ fn main() {
 
     .add_systems(
         Update,
-        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity).chain(),
-    )
-    .add_systems(
-        Update,
         (scene_colliders, display_text, respawn, despawn_defeated_enemies),
     )
     .add_systems(
         Update,
-        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, shoot,).chain(),
-    )
-    .add_systems(
-        Update,
-        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, update_crosshair, shoot).chain(),
-    )
-    .add_systems(
-        Update,
-        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, update_crosshair, shoot, update_hit_marker).chain(),
+        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, update_crosshair, shoot, update_hit_marker, enemy_strafe, update_tracer).chain(),
     )
 
     .run();
@@ -117,7 +109,7 @@ fn setup(
         })
         .id();
 
-    commands.spawn((
+    let camera_entity = commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: NORMAL_FOV,
@@ -125,7 +117,20 @@ fn setup(
         }),
         Exposure:: SUNLIGHT,
         RenderPlayer { logical_entity },
-    ));
+    )).id();
+
+    let gun_scene = assets.load("desert_eagle.glb#Scene0");
+
+    commands.entity(camera_entity).with_children(|parent| {
+        parent.spawn((
+            WorldAssetRoot(gun_scene),
+            Transform {
+                translation: GUN_MODEEL_OFFSET,
+                rotation: Quat::from_rotation_y(TAU / 2.0),
+                scale: Vec3::splat(0.04),
+            },
+        ));
+    });
 
     commands.insert_resource(MainScene {
         handle: assets.load("playground.glb"),
@@ -168,7 +173,7 @@ fn setup(
                 height: Val::Px(12.0),
                 ..default()
             },
-            BackgroundColor(Color::BLACK),
+            BackgroundColor(Color::WHITE),
         ));
         parent.spawn((
             CrosshairPart::Bottom,
@@ -180,7 +185,7 @@ fn setup(
                 height: Val::Px(12.0),
                 ..default()
             },
-            BackgroundColor(Color::BLACK),
+            BackgroundColor(Color::WHITE),
         ));
         parent.spawn((
             CrosshairPart::Left,
@@ -192,7 +197,7 @@ fn setup(
                 height: Val::Px(2.0),
                 ..default()
             },
-            BackgroundColor(Color::BLACK),
+            BackgroundColor(Color::WHITE),
         ));
         parent.spawn((
             CrosshairPart::Right,
@@ -204,7 +209,7 @@ fn setup(
                 height: Val::Px(2.0),
                 ..default()
             },
-            BackgroundColor(Color::BLACK),
+            BackgroundColor(Color::WHITE),
         ));
     });
 
@@ -216,7 +221,12 @@ fn setup(
         })),
         Transform::from_xyz(0.0, 1.0, -8.0),
         Collider::cuboid(1.0, 2.0, 1.0),
-        RigidBody::Static,
+        RigidBody::Kinematic,
+        StrafeMovement{
+            start_position: Vec3::new(0.0, 1.0, -8.0),
+            distance: 3.0,
+            speed: 3.0,
+        },
         Enemy,
         Health {
             current: 100.0,
@@ -334,10 +344,11 @@ fn shoot(
     cursor: Single<&CursorOptions>,
     aim_state: Res<AimState>,
     spatial_query: SpatialQuery,
-    camera_query: Single<&GlobalTransform, With<Camera3d>>,
+    camera_query: Single<&Transform, With<Camera3d>>,
     player_query: Single<Entity, With<LogicalPlayer>>,
     mut enemy_query: Query<&mut Health, With<Enemy>>,
     mut hit_marker: ResMut<HitMarkerState>,
+    mut tracer: ResMut<TracerState>,
 ) {
     // Prevents shooting if player is not tabbed into game
     if cursor.grab_mode != CursorGrabMode::Locked {
@@ -351,14 +362,17 @@ fn shoot(
 
     let camera_transform = camera_query.into_inner();
     let player_entity = player_query.into_inner();
-    let origin = camera_transform.translation(); // gets camera world position
-    
-    let rotation = camera_transform.rotation();
+
+    let camera_origin = camera_transform.translation; // gets camera world position
+    let rotation = camera_transform.rotation;
+
+    let tracer_origin = camera_origin + rotation * MUZZLE_OFFSET;
+
     let forward = rotation * Vec3::NEG_Z;
     let right = rotation * Vec3::X;
     let up = rotation * Vec3::Y;
 
-    let direction = if aim_state.is_aiming {
+    let direction_vector = if aim_state.is_aiming {
         forward
     } else {
         let mut rng = rand::rng();
@@ -368,25 +382,62 @@ fn shoot(
 
         (forward + right * horizontal_spread + up * vertical_spread).normalize()
     };
-    let direction = Dir3:: new(direction).unwrap();
+    let direction = Dir3:: new(direction_vector).unwrap();
 
     let filter = SpatialQueryFilter::default().with_excluded_entities([player_entity]); // makes sure the ray does not hit the player
     let max_distance = 100.0; // max distance for ray
     let solid = true;
 
-    if let Some(hit) = spatial_query.cast_ray(
-        origin,
+    let hit = spatial_query.cast_ray(
+        camera_origin,
         direction,
         max_distance,
         solid,
         &filter,
-    ) {
-        // if an entity is hit make sure it looses 25.0 health
-        if let Ok(mut health) = enemy_query.get_mut(hit.entity) {
+    );
+    
+    let tracer_end = if let Some(hit_data) = &hit {
+        camera_origin + direction_vector * hit_data.distance
+    } else {
+        camera_origin + direction_vector * max_distance
+    };
+
+    tracer.start = tracer_origin;
+    tracer.end = tracer_end;
+    tracer.remaining_time = TRACER_DURATION;
+
+    // if an entity is hit make sure it looses 25.0 health
+    if let Some(hit_data) = hit {
+        if let Ok(mut health) = enemy_query.get_mut(hit_data.entity) {
             health.current -= 25.0;
             hit_marker.remaining_time = HIT_MARKER_DURATION;
         }
     }
+}
+
+#[derive(Resource, Default)]
+struct TracerState {
+    start: Vec3,
+    end: Vec3,
+    remaining_time: f32,
+}
+
+fn update_tracer(
+    time: Res<Time>,
+    mut tracer: ResMut<TracerState>,
+    mut gizmos: Gizmos,
+) {
+    if tracer.remaining_time <= 0.0 {
+        return;
+    }
+
+    tracer.remaining_time = (tracer.remaining_time - time.delta_secs()).max(0.0);
+
+    gizmos.line(
+        tracer.start,
+        tracer.end,
+        Color::srgb(1.0, 0.75, 0.15),
+    );
 }
 
 #[derive(Component)]
@@ -445,6 +496,24 @@ fn update_hit_marker(
 
     for mut background_color in &mut crosshair_query {
         background_color.0 = crosshair_color;
+    }
+}
+
+#[derive(Component)]
+struct StrafeMovement {
+    start_position: Vec3,
+    distance: f32,
+    speed: f32,
+}
+
+fn enemy_strafe(
+    time: Res<Time>,
+    mut enemy_query: Query<(&mut Transform, &StrafeMovement), With<Enemy>>,
+) {
+    for (mut transform, movement) in &mut enemy_query {
+        let movement_offset = (time.elapsed_secs() * movement.speed).sin() * movement.distance;
+
+        transform.translation = movement.start_position + Vec3::X * movement_offset;
     }
 }
 

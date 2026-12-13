@@ -48,11 +48,11 @@ fn main() {
 
     .add_systems(
         Update,
-        (scene_colliders, display_text, respawn, despawn_defeated_enemies),
+        (scene_colliders, display_text, respawn, despawn_defeated_enemies, reset_enemies,),
     )
     .add_systems(
         Update,
-        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, update_crosshair, shoot, update_hit_marker, enemy_strafe, update_tracer).chain(),
+        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, update_crosshair, shoot, update_hit_marker, enemy_strafe, update_tracer,).chain(),
     )
 
     .run();
@@ -333,13 +333,27 @@ struct Health {
 }
 
 fn despawn_defeated_enemies(
-    mut commands: Commands,
-    enemy_query: Query<(Entity, &Health), With<Enemy>>,
+    mut enemy_query: Query<(&Health, &mut Visibility), With<Enemy>>,
 ) {
-    for (entity, health) in &enemy_query {
+    for (health, mut visibility) in &mut enemy_query {
         if health.current <= 0.0 {
-            commands.entity(entity).despawn();
+            *visibility = Visibility::Hidden;
         }
+    }
+}
+
+fn reset_enemies (
+    keys: Res<ButtonInput<KeyCode>>,
+    mut enemy_query: Query<(&mut Health, &mut Transform, &mut Visibility, &StrafeMovement), With<Enemy>>,
+) {
+    if !keys.just_pressed(KeyCode::F1) {
+        return;
+    }
+
+    for (mut health, mut transform, mut visibility, movement) in &mut enemy_query {
+        health.current = health.maximum;
+        transform.translation = movement.start_position;
+        *visibility = Visibility::Visible;
     }
 }
 

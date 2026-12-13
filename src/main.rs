@@ -24,8 +24,10 @@ const CROSSHAIR_NORMAL_GAP: f32 = 8.0;
 const CROSSHAIR_AIM_GAP: f32 = 3.0;
 const HIT_MARKER_DURATION: f32 = 0.15;
 const TRACER_DURATION: f32 = 0.5;
-const MUZZLE_OFFSET: Vec3 = Vec3::new(0.35, -0.25, -1.0);
+const MUZZLE_OFFSET: Vec3 = Vec3::new(0.35, -0.2, -1.0);
 const GUN_MODEEL_OFFSET: Vec3 = Vec3::new(0.35, -0.3, -0.7);
+const FIRE_RATE_RPM: f32 = 140.0;
+const FIRE_INTERVAL: f32 = 60.0 / FIRE_RATE_RPM;
 
 fn main() {
     App::new()
@@ -37,6 +39,7 @@ fn main() {
     .insert_resource(AimState::default())
     .insert_resource(HitMarkerState::default())
     .insert_resource(TracerState::default())
+    .insert_resource(FireState::default())
 
     .add_plugins(DefaultPlugins)
     .add_plugins(PhysicsPlugins::default())
@@ -347,10 +350,14 @@ fn shoot(
     spatial_query: SpatialQuery,
     camera_query: Single<&GlobalTransform, With<Camera3d>>,
     player_query: Single<Entity, With<LogicalPlayer>>,
+    time: Res<Time>,
+    mut fire_state: ResMut<FireState>,
     mut enemy_query: Query<&mut Health, With<Enemy>>,
     mut hit_marker: ResMut<HitMarkerState>,
     mut tracer: ResMut<TracerState>,
 ) {
+    fire_state.cooldown = (fire_state.cooldown - time.delta_secs()).max(0.0);
+
     // Prevents shooting if player is not tabbed into game
     if cursor.grab_mode != CursorGrabMode::Locked {
         return;
@@ -360,6 +367,12 @@ fn shoot(
     if !mouse_buttons.just_pressed(MouseButton::Left) {
         return;
     }
+
+    if fire_state.cooldown > 0.0 {
+        return;
+    }
+
+    fire_state.cooldown = FIRE_INTERVAL;
 
     let camera_transform = camera_query.into_inner();
     let player_entity = player_query.into_inner();
@@ -475,6 +488,11 @@ fn update_crosshair(
             }
         }
     }
+}
+
+#[derive(Resource, Default)]
+struct FireState {
+    cooldown: f32,
 }
 
 #[derive(Resource, Default)]

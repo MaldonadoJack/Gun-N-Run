@@ -63,6 +63,8 @@ pub struct FpsControllerInput {
     pub sprint: bool,
     pub jump: bool,
     pub crouch: bool,
+    pub crouch_just_pressed: bool,
+    pub jump_held: bool,
     pub pitch: f32,
     pub yaw: f32,
     pub movement: Vec3,
@@ -89,10 +91,23 @@ pub struct FpsController {
     pub traction_normal_cutoff: f32,
     pub friction_speed_cutoff: f32,
     pub jump_speed: f32,
+    pub air_jumps_remaining: u8,
     pub fly_speed: f32,
     pub crouched_speed: f32,
     pub crouch_speed: f32,
     pub uncrouch_speed: f32,
+    pub crouch_tap_timer: f32,
+    pub crouch_double_tap_window: f32,
+    pub fast_drop_speed: f32,
+    pub wall_normal: Option<Vec3>,
+    pub wall_detection_distance: f32,
+    pub wall_jump_push: f32,
+    pub wall_run_timer: f32,
+    pub wall_run_delay: f32,
+    pub wall_run_speed: f32,
+    pub wall_run_acceleration: f32,
+    pub wall_jump_vertical_speed: f32,
+    pub wall_slide_speed: f32,
     pub height: f32,
     pub upright_height: f32,
     pub crouch_height: f32,
@@ -152,6 +167,19 @@ impl Default for FpsController {
             ground_tick: 0,
             stop_speed: 1.0,
             jump_speed: 8.5,
+            air_jumps_remaining: 1,
+            crouch_tap_timer: 0.0,
+            crouch_double_tap_window: 0.25,
+            fast_drop_speed: 35.0,
+            wall_normal: None,
+            wall_detection_distance: 0.75,
+            wall_jump_push: 10.0,
+            wall_jump_vertical_speed: 8.5,
+            wall_run_timer: 0.0,
+            wall_run_delay: 1.0,
+            wall_run_speed: 12.0,
+            wall_run_acceleration: 30.0,
+            wall_slide_speed: 3.0,
             experimental_step_offset: 0.0, // Does not work well on Avian yet.
             enable_input: true,
             key_forward: KeyCode::KeyW,
@@ -208,6 +236,8 @@ fn clear_input(mut input: Single<&mut FpsControllerInput>) {
     input.jump = false;
     input.fly = false;
     input.crouch = false;
+    input.crouch_just_pressed = false;
+    input.jump_held = false;
 }
 
 pub fn fps_controller_input(
@@ -238,9 +268,11 @@ pub fn fps_controller_input(
             get_axis(&key_input, controller.key_forward, controller.key_back),
         );
         input.sprint |= key_input.pressed(controller.key_sprint);
-        input.jump |= key_input.pressed(controller.key_jump);
+        input.jump |= key_input.just_pressed(controller.key_jump);
         input.fly |= key_input.just_pressed(controller.key_fly);
         input.crouch |= key_input.pressed(controller.key_crouch);
+        input.crouch_just_pressed |= key_input.just_pressed(controller.key_crouch);
+        input.jump_held = key_input.pressed(controller.key_jump);
     }
 }
 
@@ -368,6 +400,9 @@ pub fn fps_controller_move(
                         let linear_velocity = velocity.0;
                         velocity.0 -= Vec3::dot(linear_velocity, hit.normal1) * hit.normal1;
 
+                        // Touching the ground restores air jumps
+                        controller.air_jumps_remaining = 1;
+
                         if input.jump {
                             velocity.0.y = controller.jump_speed;
                         }
@@ -389,6 +424,79 @@ pub fn fps_controller_move(
                     add.y = -controller.gravity * dt;
                     velocity.0 += add;
 
+                    if input.jump {
+                        if let Some(wall_normal) = controller.wall_normal {
+                            velocity.0 += wall_normal * controller.wall_jump_push;
+                            velocity.0.y = controller.wall_jump_vertical_speed;
+
+                        } else if controller.air_jumps_remaining > 0 {
+                            velocity.0.y = controller.jump_speed;
+                            controller.air_jumps_remaining -= 1;
+                        }
+                    }
+
+                    let filter = SpatialQueryFilter::default().with_excluded_entities([entity]);
+
+                    let wall_directions = [
+                        Vec3::X,
+                        -Vec3::X,
+                        Vec3::Z,
+                        -Vec3::Z,
+                        (Vec3::X + Vec3::Z).normalize(),
+                        (Vec3::X - Vec3::Z).normalize(),
+                        (-Vec3::X + Vec3::Z).normalize(),
+                        (-Vec3::X - Vec3::Z).normalize(),
+                    ];
+
+                    controller.wall_normal = None;
+
+                    for direction in wall_directions {
+                        if let Some(hit) = spatial_query_pipeline.cast_ray(
+                            transform.translation,
+                            Dir3::new_unchecked(direction),
+                            controller.wall_detection_distance,
+                            true,
+                            &filter,
+                        ) {
+                            controller.wall_normal = Some(hit.normal);
+                            break;
+                        }
+                    }
+
+                    let touching_wall = !input.jump && controller.wall_normal.is_some() && input.sprint;
+
+                    if touching_wall {
+                        controller.wall_run_timer += dt;
+
+                        let wall_normal = controller.wall_normal.unwrap();
+
+                        let velocity_into_wall = velocity.0.dot(wall_normal);
+
+                        if velocity_into_wall < 0.0 {
+                            velocity.0 -= wall_normal * velocity_into_wall;
+                        }
+
+                        let wall_run_direction = (wish_direction - wall_normal * wish_direction.dot(wall_normal)).normalize_or_zero();
+
+                        if wall_run_direction != Vec3::ZERO {
+                            velocity.0 += wall_run_direction * controller.wall_run_acceleration * dt;
+
+                            let wall_speed = velocity.0.dot(wall_run_direction);
+
+                            if wall_speed > controller.wall_run_speed {
+                                velocity.0 -= wall_run_direction * (wall_speed - controller.wall_run_speed);
+                            }
+
+                            if controller.wall_run_timer < controller.wall_run_delay {
+                                velocity.0.y = 0.0;
+                            } else {
+                                velocity.0.y = -controller.wall_slide_speed;
+                            }
+                        }
+                    } else {
+                        controller.wall_run_timer = 0.0;
+                    }
+
                     let air_speed = velocity.xz().length();
                     if air_speed > controller.max_air_speed {
                         let ratio = controller.max_air_speed / air_speed;
@@ -396,6 +504,20 @@ pub fn fps_controller_move(
                         velocity.0.z *= ratio;
                     }
                 };
+
+                controller.crouch_tap_timer = (controller.crouch_tap_timer - dt).max(0.0);
+
+                if input.crouch_just_pressed {
+                    if controller.crouch_tap_timer > 0.0 {
+                        if controller.ground_tick == 0 {
+                            velocity.0.y = velocity.0.y.min(-controller.fast_drop_speed);
+                        }
+
+                        controller.crouch_tap_timer = 0.0;
+                    } else {
+                        controller.crouch_tap_timer = controller.crouch_double_tap_window;
+                    }
+                }
 
                 /* Crouching */
 

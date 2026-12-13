@@ -7,7 +7,8 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use bevy_fps_controller::controller::*;
+mod controller_avian;
+use controller_avian::*;
 use rand::Rng;
 
 const SPAWN_POINT: Vec3 = Vec3::new(0.0, 1.625, 0.0);
@@ -22,7 +23,7 @@ const CROSSHAIR_LINE_LENGTH: f32 = 12.0;
 const CROSSHAIR_NORMAL_GAP: f32 = 8.0;
 const CROSSHAIR_AIM_GAP: f32 = 3.0;
 const HIT_MARKER_DURATION: f32 = 0.15;
-const TRACER_DURATION: f32 = 0.03;
+const TRACER_DURATION: f32 = 0.5;
 const MUZZLE_OFFSET: Vec3 = Vec3::new(0.35, -0.25, -1.0);
 const GUN_MODEEL_OFFSET: Vec3 = Vec3::new(0.35, -0.3, -0.7);
 
@@ -344,7 +345,7 @@ fn shoot(
     cursor: Single<&CursorOptions>,
     aim_state: Res<AimState>,
     spatial_query: SpatialQuery,
-    camera_query: Single<&Transform, With<Camera3d>>,
+    camera_query: Single<&GlobalTransform, With<Camera3d>>,
     player_query: Single<Entity, With<LogicalPlayer>>,
     mut enemy_query: Query<&mut Health, With<Enemy>>,
     mut hit_marker: ResMut<HitMarkerState>,
@@ -363,8 +364,8 @@ fn shoot(
     let camera_transform = camera_query.into_inner();
     let player_entity = player_query.into_inner();
 
-    let camera_origin = camera_transform.translation; // gets camera world position
-    let rotation = camera_transform.rotation;
+    let camera_origin = camera_transform.translation(); // gets camera world position
+    let rotation = camera_transform.to_scale_rotation_translation().1;
 
     let tracer_origin = camera_origin + rotation * MUZZLE_OFFSET;
 

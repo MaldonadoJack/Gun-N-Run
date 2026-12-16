@@ -6,18 +6,16 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use std::f32::consts::TAU;
 use controller_avian::*;
 use rand::Rng;
+use std::f32::consts::TAU;
 
 mod controller_avian;
 
-const SPAWN_POINT: Vec3 = Vec3::new(0.0, 1.625, 0.0);
+const SPAWN_POINT: Vec3 = Vec3::new(5.0, 1.925, 0.0);
 const NORMAL_FOV: f32 = TAU / 5.0;
-const AIM_FOV: f32 = NORMAL_FOV * 0.8;
 const AIM_TRANSITION_SPEED: f32 = 12.0;
 const NORMAL_SENSITIVITY: f32 = 0.001;
-const AIM_SENSITIVITY: f32 = NORMAL_SENSITIVITY * 0.5;
 const SENSITIVITY_TRANSITION_SPEED: f32 = 0.008;
 const HIP_FIRE_SPREAD: f32 = 0.025;
 const CROSSHAIR_LINE_LENGTH: f32 = 12.0;
@@ -29,6 +27,19 @@ const MUZZLE_OFFSET: Vec3 = Vec3::new(0.35, -0.2, -1.0);
 const GUN_MODEEL_OFFSET: Vec3 = Vec3::new(0.35, -0.3, -0.7);
 const FIRE_RATE_RPM: f32 = 140.0;
 const FIRE_INTERVAL: f32 = 60.0 / FIRE_RATE_RPM;
+const FPS_MAP_SCALE: f32 = 1.75;
+const PLAYGROUND_STEP_OFFSET: f32 = 0.0;
+const FPS_MAP_STEP_OFFSET: f32 = 0.05;
+const FPS_ENEMY_POSITIONS: [Vec3; 8] = [
+    Vec3::new(-17.12, 1.4, -16.32),
+    Vec3::new(-13.04, 1.4, 0.23),
+    Vec3::new(-18.14, 1.7, 20.23),
+    Vec3::new(4.41, 1.44, 33.57),
+    Vec3::new(19.90, 1.44, 26.17),
+    Vec3::new(-20.76, 1.43, -33.72),
+    Vec3::new(8.91, 1.46, -31.46),
+    Vec3::new(23.62, 1.47, -36.21),
+];
 
 fn main() {
     App::new()
@@ -44,7 +55,8 @@ fn main() {
         .insert_resource(Ammo::default())
         .insert_resource(GameSettings::default())
         .add_plugins(DefaultPlugins)
-        .add_plugins(PhysicsPlugins::default())
+        .add_plugins(PhysicsPlugins::default()) // COMMENT OUT WHEN TESTING COLLIDERS
+        // .add_plugins((PhysicsPlugins::default(), PhysicsDebugPlugin)) // UNCOMMENT WHEN TESTING COLLIDERS
         .add_plugins(FpsControllerPlugin)
         .add_systems(Startup, setup)
         .add_systems(
@@ -75,6 +87,9 @@ fn main() {
                 settings_input,
                 update_settings_menu,
                 apply_settings,
+                tag_generated_map_colliders,
+                toggle_map,
+                apply_map_step_offset,
             )
                 .chain(),
         )
@@ -162,8 +177,11 @@ fn setup(
     });
 
     commands.insert_resource(MainScene {
-        handle: assets.load("playground.glb"),
-        is_loaded: false,
+        fps_map: assets.load("Maps/LowPolyFPS4_Demo1.glb"),
+        playground: assets.load("playground.glb"),
+        fps_loaded: false,
+        playground_loaded: false,
+        active_map: MapId::FpsMap,
     });
 
     commands.spawn((
@@ -204,7 +222,7 @@ fn setup(
         Text::new("Double Jump: READY"),
         JumpText,
         TextFont {
-            font: assets.load("fira_mono.tff").into(),
+            font: assets.load("fira_mono.ttf").into(),
             font_size: FontSize::Px(22.0),
             ..default()
         },
@@ -220,7 +238,7 @@ fn setup(
     ));
 
     commands.spawn((
-        Text::new("WASD Move\nSpace Jump\nCtrl Crouch\nShift Sprint\nLMB Fire\nRMB Aim\nF3 Menu"),
+        Text::new("WASD Move\nSpace Jump\nCtrl Crouch\nShift Sprint\nLMB Fire\nRMB Aim\nF3 Menu\nF4 Change Map"),
         KeyLayoutText,
         TextFont {
             font: assets.load("fira_mono.ttf").into(),
@@ -317,26 +335,31 @@ fn setup(
             ));
         });
 
-    commands.spawn((
-        Mesh3d(meshes.add(Cuboid::new(1.0, 2.0, 1.0))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.8, 0.1, 0.1),
-            ..default()
-        })),
-        Transform::from_xyz(0.0, 1.0, -8.0),
-        Collider::cuboid(1.0, 2.0, 1.0),
-        RigidBody::Kinematic,
-        StrafeMovement {
-            start_position: Vec3::new(0.0, 1.0, -8.0),
-            distance: 3.0,
-            speed: 3.0,
-        },
-        Enemy,
-        Health {
-            current: 100.0,
-            maximum: 100.0,
-        },
-    ));
+    let enemy_mesh = meshes.add(Cuboid::new(1.0, 2.0, 1.0));
+
+    let enemy_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.8, 0.1, 0.1),
+        ..default()
+    });
+
+    for position in FPS_ENEMY_POSITIONS {
+        commands.spawn((
+            Mesh3d(enemy_mesh.clone()),
+            MeshMaterial3d(enemy_material.clone()),
+            Transform::from_translation(position),
+            Collider::cuboid(1.0, 2.0, 1.0),
+            RigidBody::Kinematic,
+            Enemy,
+            EnemySpawn { position },
+            MapObject {
+                map: MapId::FpsMap,
+            },
+            Health {
+                current: 100.0,
+                maximum: 100.0,
+            },
+        ));
+    }
 }
 
 fn respawn(mut query: Query<(&mut Transform, &mut LinearVelocity)>) {
@@ -393,10 +416,7 @@ fn update_aim_camera(
 
     for mut projection in &mut camera_query {
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = move_toward(
-                perspective.fov, 
-                target_fov, 
-                max_change);
+            perspective.fov = move_toward(perspective.fov, target_fov, max_change);
         }
     }
 }
@@ -416,11 +436,14 @@ fn update_aim_sensitivity(
     let max_change = SENSITIVITY_TRANSITION_SPEED * time.delta_secs();
 
     for mut controller in &mut controller_query {
-        controller.sensitivity = move_toward(
-            controller.sensitivity, 
-            target_sensitivity, 
-            max_change);
+        controller.sensitivity =
+            move_toward(controller.sensitivity, target_sensitivity, max_change);
     }
+}
+
+#[derive(Component)]
+struct EnemySpawn {
+    position: Vec3,
 }
 
 #[derive(Component)]
@@ -432,34 +455,37 @@ struct Health {
     maximum: f32,
 }
 
-fn despawn_defeated_enemies(mut enemy_query: Query<(&Health, &mut Visibility), With<Enemy>>) {
-    for (health, mut visibility) in &mut enemy_query {
+fn despawn_defeated_enemies(
+    mut commands: Commands,
+    mut enemy_query: Query<(Entity, &Health, &mut Visibility), With<Enemy>>
+) {
+    for (entity, health, mut visibility) in &mut enemy_query {
         if health.current <= 0.0 {
             *visibility = Visibility::Hidden;
+            commands.entity(entity).insert(ColliderDisabled);
         }
     }
 }
 
 fn reset_enemies(
     keys: Res<ButtonInput<KeyCode>>,
-    mut enemy_query: Query<
-        (
-            &mut Health,
-            &mut Transform,
-            &mut Visibility,
-            &StrafeMovement,
-        ),
-        With<Enemy>,
-    >,
+    main_scene: Res<MainScene>,
+    mut commands: Commands,
+    mut enemy_query: Query<(Entity, &mut Health, &mut Transform, &mut Visibility, &EnemySpawn), With<Enemy>>,
 ) {
     if !keys.just_pressed(KeyCode::F1) {
         return;
     }
 
-    for (mut health, mut transform, mut visibility, movement) in &mut enemy_query {
+    for (entity, mut health, mut transform, mut visibility, spawn) in &mut enemy_query {
         health.current = health.maximum;
-        transform.translation = movement.start_position;
-        *visibility = Visibility::Visible;
+        transform.translation = spawn.position;
+
+        if main_scene.active_map == MapId::FpsMap {
+            *visibility = Visibility::Visible;
+        }
+        
+        commands.entity(entity).remove::<ColliderDisabled>();
     }
 }
 
@@ -805,47 +831,173 @@ fn update_jump_hud(
     };
 }
 
+fn apply_map_step_offset(
+    main_scene: Res<MainScene>,
+    mut player_query: Query<&mut FpsController, With<LogicalPlayer>>,
+) {
+    if !main_scene.is_changed() {
+        return;
+    }
+
+    let step_offset = match main_scene.active_map {
+        MapId::FpsMap => FPS_MAP_STEP_OFFSET,
+        MapId::Playground =>PLAYGROUND_STEP_OFFSET,
+    };
+
+    for mut controller in &mut player_query {
+        controller.experimental_step_offset = step_offset;
+    }
+}
+
 #[derive(Component)]
 struct KeyLayoutText;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapId {
+    FpsMap,
+    Playground,
+}
+
+#[derive(Component)]
+struct MapObject {
+    map: MapId,
+}
+
+#[derive(Component)]
+struct MapRoot;
+
 #[derive(Resource)]
 struct MainScene {
-    handle: Handle<Gltf>,
-    is_loaded: bool,
+    fps_map: Handle<Gltf>,
+    playground: Handle<Gltf>,
+    fps_loaded: bool,
+    playground_loaded: bool,
+    active_map: MapId,
 }
 
 fn scene_colliders(
     mut commands: Commands,
     mut main_scene: ResMut<MainScene>,
     gltf_assets: Res<Assets<Gltf>>,
-    gltf_mesh_assets: Res<Assets<GltfMesh>>,
-    gltf_node_assets: Res<Assets<GltfNode>>,
-    mesh_assets: Res<Assets<Mesh>>,
 ) {
-    if main_scene.is_loaded {
+    if !main_scene.fps_loaded {
+        if let Some(gltf) = gltf_assets.get(&main_scene.fps_map) {
+            load_map(
+                &mut commands,
+                gltf,
+                MapId::FpsMap,
+                true,
+            );
+
+            main_scene.fps_loaded = true;
+        }
+    }
+
+    if !main_scene.playground_loaded {
+        if let Some(gltf) = gltf_assets.get(&main_scene.playground) {
+            load_map(
+                &mut commands,
+                gltf,
+                MapId::Playground,
+                false,
+            );
+
+            main_scene.playground_loaded = true;
+        }
+    }
+}
+
+fn load_map(
+    commands: &mut Commands,
+    gltf: &Gltf,
+    map: MapId,
+    enabled: bool,
+) {
+    let scene = gltf.scenes.first().unwrap().clone();
+
+    commands.spawn((
+        WorldAssetRoot(scene),
+        MapRoot,
+        MapObject { map },
+        RigidBody::Static,
+        ColliderConstructorHierarchy::new(ColliderConstructor::TrimeshFromMeshWithConfig(
+            TrimeshFlags::all(),
+        )),
+        if map == MapId::FpsMap {
+            Transform::from_scale(Vec3::splat(FPS_MAP_SCALE))
+        } else {
+            Transform::default()
+        },
+        if enabled {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        },
+    ));
+}
+
+fn toggle_map(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut main_scene: ResMut<MainScene>,
+    mut commands: Commands,
+    mut map_visuals: Query<(&MapObject, &mut Visibility)>,
+    map_colliders: Query<(Entity, &MapObject), With<Collider>>,
+) {
+    if !keys.just_pressed(KeyCode::F4) {
         return;
     }
 
-    let gltf = gltf_assets.get(&main_scene.handle);
+    main_scene.active_map = match main_scene.active_map {
+        MapId::FpsMap => MapId::Playground,
+        MapId::Playground => MapId::FpsMap,
+    };
 
-    if let Some(gltf) = gltf {
-        let scene = gltf.scenes.first().unwrap().clone();
-        commands.spawn(WorldAssetRoot(scene));
-        for node in &gltf.nodes {
-            let node = gltf_node_assets.get(node).unwrap();
-            if let Some(gltf_mesh) = node.mesh.clone() {
-                let gltf_mesh = gltf_mesh_assets.get(&gltf_mesh).unwrap();
-                for mesh_primitive in &gltf_mesh.primitives {
-                    let mesh = mesh_assets.get(&mesh_primitive.mesh).unwrap();
-                    commands.spawn((
-                        Collider::trimesh_from_mesh_with_config(mesh, TrimeshFlags::all()).unwrap(),
-                        RigidBody::Static,
-                        node.transform,
-                    ));
-                }
+    let active_map = main_scene.active_map;
+
+    for (map_object, mut visibility) in &mut map_visuals {
+        *visibility = if map_object.map == active_map {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+
+    for (entity, map_object) in &map_colliders {
+        if map_object.map == active_map {
+            commands.entity(entity).remove::<ColliderDisabled>();
+        } else {
+            commands.entity(entity).insert(ColliderDisabled);
+        }
+    }
+}
+
+fn tag_generated_map_colliders(
+    mut commands: Commands,
+    main_scene: Res<MainScene>,
+    map_roots: Query<(Entity, &MapObject), With<MapRoot>>,
+    children: Query<&Children>,
+    colliders: Query<Entity, With<Collider>>,
+    map_tags: Query<Option<&MapObject>>,
+) {
+    for (root_entity, map_object) in &map_roots {
+        for descendant in children.iter_descendants(root_entity) {
+            let is_collider = colliders.get(descendant).is_ok();
+            let already_tagged = map_tags.get(descendant).ok().flatten().is_some();
+
+            if !is_collider || already_tagged {
+                continue;
+            }
+
+            let mut entity = commands.entity(descendant);
+
+            entity.insert(MapObject {
+                map: map_object.map,
+            });
+
+            if map_object.map != main_scene.active_map {
+                entity.insert(ColliderDisabled);
             }
         }
-        main_scene.is_loaded = true;
     }
 }
 
@@ -873,7 +1025,7 @@ fn manage_cursor(
 
 fn display_text(
     controller_query: Query<(&Transform, &LinearVelocity), With<LogicalPlayer>>,
-    mut text_query: Query<&mut Text>,
+    mut text_query: Query<&mut Text, With<DebugText>>,
     aim_state: Res<AimState>,
 ) {
     let Ok((transform, velocity)) = controller_query.single() else {
@@ -895,25 +1047,4 @@ fn display_text(
         velocity.0.xy().length(),
         aim_state.is_aiming,
     );
-}
-
-// CREATE COURSE
-fn spawn_course_block(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    position: Vec3,
-    size: Vec3,
-    color: Color,
-) {
-    commands.spawn((
-        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: color,
-            ..default()
-        })),
-        Transform::from_translation(position),
-        Collider::cuboid(size.x, size.y, size.z),
-        RigidBody::Static,
-    ));
 }

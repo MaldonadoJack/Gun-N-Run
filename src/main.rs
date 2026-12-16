@@ -7,9 +7,10 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use std::f32::consts::TAU;
-mod controller_avian;
 use controller_avian::*;
 use rand::Rng;
+
+mod controller_avian;
 
 const SPAWN_POINT: Vec3 = Vec3::new(0.0, 1.625, 0.0);
 const NORMAL_FOV: f32 = TAU / 5.0;
@@ -41,6 +42,7 @@ fn main() {
         .insert_resource(TracerState::default())
         .insert_resource(FireState::default())
         .insert_resource(Ammo::default())
+        .insert_resource(GameSettings::default())
         .add_plugins(DefaultPlugins)
         .add_plugins(PhysicsPlugins::default())
         .add_plugins(FpsControllerPlugin)
@@ -70,6 +72,9 @@ fn main() {
                 despawn_defeated_enemies,
                 reset_enemies,
                 update_tracer,
+                settings_input,
+                update_settings_menu,
+                apply_settings,
             )
                 .chain(),
         )
@@ -186,7 +191,7 @@ fn setup(
             font_size: FontSize::Px(26.0),
             ..default()
         },
-        TextColor(Color::BLACK),
+        TextColor(Color::WHITE),
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(30.0),
@@ -203,7 +208,7 @@ fn setup(
             font_size: FontSize::Px(22.0),
             ..default()
         },
-        TextColor(Color::BLACK),
+        TextColor(Color::WHITE),
         BackgroundColor(Color::srgb(0.1, 0.5, 0.1)),
         Node {
             position_type: PositionType::Absolute,
@@ -215,14 +220,14 @@ fn setup(
     ));
 
     commands.spawn((
-        Text::new("WASD Move\nSpace Jump\nCtrl Crouch\nShift Sprint\nLMB Fire\nRMB Aim\nEsc Menu"),
+        Text::new("WASD Move\nSpace Jump\nCtrl Crouch\nShift Sprint\nLMB Fire\nRMB Aim\nF3 Menu"),
         KeyLayoutText,
         TextFont {
             font: assets.load("fira_mono.ttf").into(),
             font_size: FontSize::Px(16.0),
             ..default()
         },
-        TextColor(Color::BLACK),
+        TextColor(Color::WHITE),
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(20.0),
@@ -231,8 +236,29 @@ fn setup(
         },
     ));
 
-    commands.spawn(
+    commands.spawn((
+        Text::new(""),
+        SettingsText,
+        TextFont {
+            font: assets.load("fira_mono.ttf").into(),
+            font_size: FontSize::Px(24.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.85)),
         Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(25.0),
+            top: Val::Percent(20.0),
+            width: Val::Percent(50.0),
+            padding: UiRect::all(Val::Px(20.0)),
+            display: Display::None,
+            ..default()
+        },
+    ));
+
+    commands
+        .spawn(Node {
             position_type: PositionType::Absolute,
             left: Val::Percent(50.0),
             top: Val::Percent(50.0),
@@ -353,40 +379,47 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
 
 fn update_aim_camera(
     aim_state: Res<AimState>,
+    settings: Res<GameSettings>,
     time: Res<Time>,
     mut camera_query: Query<&mut Projection, With<Camera3d>>,
 ) {
     let target_fov = if aim_state.is_aiming {
-        AIM_FOV
+        settings.fov * 0.8
     } else {
-        NORMAL_FOV
+        settings.fov
     };
 
     let max_change = AIM_TRANSITION_SPEED * time.delta_secs();
 
     for mut projection in &mut camera_query {
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = move_toward(perspective.fov, target_fov, max_change);
+            perspective.fov = move_toward(
+                perspective.fov, 
+                target_fov, 
+                max_change);
         }
     }
 }
 
 fn update_aim_sensitivity(
     aim_state: Res<AimState>,
+    settings: Res<GameSettings>,
     time: Res<Time>,
     mut controller_query: Query<&mut FpsController, With<LogicalPlayer>>,
 ) {
     let target_sensitivity = if aim_state.is_aiming {
-        AIM_SENSITIVITY
+        settings.sensitivity * 0.5
     } else {
-        NORMAL_SENSITIVITY
+        settings.sensitivity
     };
 
     let max_change = SENSITIVITY_TRANSITION_SPEED * time.delta_secs();
 
     for mut controller in &mut controller_query {
-        controller.sensitivity =
-            move_toward(controller.sensitivity, target_sensitivity, max_change);
+        controller.sensitivity = move_toward(
+            controller.sensitivity, 
+            target_sensitivity, 
+            max_change);
     }
 }
 
@@ -516,28 +549,18 @@ fn shoot(
     }
 }
 
-fn reload (
-    keys: Res<ButtonInput<KeyCode>>,
-    mut ammo: ResMut<Ammo>,
-) {
+fn reload(keys: Res<ButtonInput<KeyCode>>, mut ammo: ResMut<Ammo>) {
     if keys.just_pressed(KeyCode::KeyR) {
         ammo.current = ammo.magazine_size;
     }
 }
 
-fn update_ammo_hud (
-    ammo: Res<Ammo>,
-    mut query: Query<&mut Text, With<AmmoText>>,
-) {
+fn update_ammo_hud(ammo: Res<Ammo>, mut query: Query<&mut Text, With<AmmoText>>) {
     let Ok(mut text) = query.single_mut() else {
         return;
     };
 
-    text.0 = format!(
-        "Ammo: {} / {}",
-        ammo.current,
-        ammo.magazine_size
-    );
+    text.0 = format!("Ammo: {} / {}", ammo.current, ammo.magazine_size);
 }
 
 #[derive(Resource, Default)]
@@ -639,6 +662,97 @@ fn enemy_strafe(
     }
 }
 
+#[derive(Resource)]
+struct GameSettings {
+    menu_open: bool,
+    fov: f32,
+    sensitivity: f32,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            menu_open: false,
+            fov: NORMAL_FOV,
+            sensitivity: NORMAL_SENSITIVITY,
+        }
+    }
+}
+
+fn settings_input(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<GameSettings>) {
+    if keys.just_pressed(KeyCode::F3) {
+        settings.menu_open = !settings.menu_open;
+    }
+
+    if !settings.menu_open {
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::ArrowUp) {
+        settings.fov = (settings.fov + 0.05).clamp(0.8, 2.5);
+    }
+
+    if keys.just_pressed(KeyCode::ArrowDown) {
+        settings.fov = (settings.fov - 0.05).clamp(0.8, 2.5);
+    }
+
+    if keys.just_pressed(KeyCode::ArrowRight) {
+        settings.sensitivity = (settings.sensitivity + 0.0001).clamp(0.0001, 0.01);
+    }
+
+    if keys.just_pressed(KeyCode::ArrowLeft) {
+        settings.sensitivity = (settings.sensitivity - 0.0001).clamp(0.0001, 0.01);
+    }
+}
+
+fn update_settings_menu(
+    settings: Res<GameSettings>,
+    mut query: Query<(&mut Text, &mut Node), With<SettingsText>>,
+) {
+    let Ok((mut text, mut node)) = query.single_mut() else {
+        return;
+    };
+
+    node.display = if settings.menu_open {
+        Display::Flex
+    } else {
+        Display::None
+    };
+
+    text.0 = format!(
+        "SETTINGS\n\n\
+         FOV: {:.2}\n\
+         Sensitivity: {:.4}\n\n\
+         Arrow Up/Down: Change FOV \n\
+         Arrow Left/Right: Change sensitivity\n\
+         F3: Close settings",
+        settings.fov, settings.sensitivity
+    );
+}
+
+fn apply_settings(
+    settings: Res<GameSettings>,
+    mut camera_query: Query<&mut Projection, With<Camera3d>>,
+    mut controller_query: Query<&mut FpsController, With<LogicalPlayer>>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+
+    for mut projection in &mut camera_query {
+        if let Projection::Perspective(projection) = &mut *projection {
+            projection.fov = settings.fov;
+        }
+    }
+
+    for mut controller in &mut controller_query {
+        controller.sensitivity = settings.sensitivity;
+    }
+}
+
+#[derive(Component)]
+struct SettingsText;
+
 #[derive(Component)]
 struct DebugText;
 
@@ -649,7 +763,7 @@ struct AmmoText;
 struct Ammo {
     current: u32,
     magazine_size: u32,
-} 
+}
 
 impl Default for Ammo {
     fn default() -> Self {
@@ -758,7 +872,7 @@ fn manage_cursor(
 }
 
 fn display_text(
-    mut controller_query: Query<(&Transform, &LinearVelocity), With<LogicalPlayer>>,
+    controller_query: Query<(&Transform, &LinearVelocity), With<LogicalPlayer>>,
     mut text_query: Query<&mut Text>,
     aim_state: Res<AimState>,
 ) {
@@ -783,3 +897,23 @@ fn display_text(
     );
 }
 
+// CREATE COURSE
+fn spawn_course_block(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    position: Vec3,
+    size: Vec3,
+    color: Color,
+) {
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: color,
+            ..default()
+        })),
+        Transform::from_translation(position),
+        Collider::cuboid(size.x, size.y, size.z),
+        RigidBody::Static,
+    ));
+}

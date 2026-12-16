@@ -1,4 +1,3 @@
-use std::f32::consts::TAU;
 use avian3d::prelude::*;
 use bevy::{
     camera::Exposure,
@@ -7,6 +6,7 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
+use std::f32::consts::TAU;
 mod controller_avian;
 use controller_avian::*;
 use rand::Rng;
@@ -31,36 +31,54 @@ const FIRE_INTERVAL: f32 = 60.0 / FIRE_RATE_RPM;
 
 fn main() {
     App::new()
-    .insert_resource(GlobalAmbientLight {
-        brightness: 10000.0,
-        ..default()
-    })
-    .insert_resource(ClearColor(Color::linear_rgb(0.035, 0.06, 0.12)))
-    .insert_resource(AimState::default())
-    .insert_resource(HitMarkerState::default())
-    .insert_resource(TracerState::default())
-    .insert_resource(FireState::default())
-
-    .add_plugins(DefaultPlugins)
-    .add_plugins(PhysicsPlugins::default())
-    .add_plugins(FpsControllerPlugin)
-    .add_systems(Startup, setup)
-
-    .add_systems(
-        Update,
-        (scene_colliders, display_text, respawn, despawn_defeated_enemies, reset_enemies,),
-    )
-    .add_systems(
-        Update,
-        (manage_cursor, update_aim_state, update_aim_camera, update_aim_sensitivity, update_crosshair, shoot, update_hit_marker, enemy_strafe, update_tracer,).chain(),
-    )
-
-    .run();
+        .insert_resource(GlobalAmbientLight {
+            brightness: 10000.0,
+            ..default()
+        })
+        .insert_resource(ClearColor(Color::linear_rgb(0.035, 0.06, 0.12)))
+        .insert_resource(AimState::default())
+        .insert_resource(HitMarkerState::default())
+        .insert_resource(TracerState::default())
+        .insert_resource(FireState::default())
+        .insert_resource(Ammo::default())
+        .add_plugins(DefaultPlugins)
+        .add_plugins(PhysicsPlugins::default())
+        .add_plugins(FpsControllerPlugin)
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (
+                scene_colliders,
+                display_text,
+                update_jump_hud,
+                update_ammo_hud,
+            ),
+        )
+        .add_systems(
+            Update,
+            (
+                manage_cursor,
+                update_aim_state,
+                update_aim_camera,
+                update_aim_sensitivity,
+                update_crosshair,
+                shoot,
+                reload,
+                update_hit_marker,
+                enemy_strafe,
+                respawn,
+                despawn_defeated_enemies,
+                reset_enemies,
+                update_tracer,
+            )
+                .chain(),
+        )
+        .run();
 }
 
 fn setup(
-    mut commands: Commands, 
-    mut window: Query<&mut Window>, 
+    mut commands: Commands,
+    mut window: Query<&mut Window>,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -92,7 +110,7 @@ fn setup(
             },
             LinearVelocity::ZERO,
             RigidBody::Dynamic,
-            LockedAxes:: ROTATION_LOCKED,
+            LockedAxes::ROTATION_LOCKED,
             Mass(1.0),
             GravityScale(0.0),
             Transform::from_translation(SPAWN_POINT),
@@ -113,15 +131,17 @@ fn setup(
         })
         .id();
 
-    let camera_entity = commands.spawn((
-        Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection {
-            fov: NORMAL_FOV,
-            ..default()
-        }),
-        Exposure:: SUNLIGHT,
-        RenderPlayer { logical_entity },
-    )).id();
+    let camera_entity = commands
+        .spawn((
+            Camera3d::default(),
+            Projection::Perspective(PerspectiveProjection {
+                fov: NORMAL_FOV,
+                ..default()
+            }),
+            Exposure::SUNLIGHT,
+            RenderPlayer { logical_entity },
+        ))
+        .id();
 
     let gun_scene = assets.load("desert_eagle.glb#Scene0");
 
@@ -142,17 +162,71 @@ fn setup(
     });
 
     commands.spawn((
-        Text(String::from("")),
+        Text::new(""),
+        DebugText,
         TextFont {
             font: assets.load("fira_mono.ttf").into(),
-            font_size: FontSize::Px(24.0),
+            font_size: FontSize::Px(18.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(5.0),
+            left: Val::Px(5.0),
+            ..default()
+        },
+    ));
+
+    commands.spawn((
+        Text::new("Ammo: 12/12"),
+        AmmoText,
+        TextFont {
+            font: assets.load("fira_mono.ttf").into(),
+            font_size: FontSize::Px(26.0),
             ..default()
         },
         TextColor(Color::BLACK),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(5.0),
-            left: Val::Px(5.0),
+            right: Val::Px(30.0),
+            bottom: Val::Px(30.0),
+            ..default()
+        },
+    ));
+
+    commands.spawn((
+        Text::new("Double Jump: READY"),
+        JumpText,
+        TextFont {
+            font: assets.load("fira_mono.tff").into(),
+            font_size: FontSize::Px(22.0),
+            ..default()
+        },
+        TextColor(Color::BLACK),
+        BackgroundColor(Color::srgb(0.1, 0.5, 0.1)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(30.0),
+            bottom: Val::Px(30.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            ..default()
+        },
+    ));
+
+    commands.spawn((
+        Text::new("WASD Move\nSpace Jump\nCtrl Crouch\nShift Sprint\nLMB Fire\nRMB Aim\nEsc Menu"),
+        KeyLayoutText,
+        TextFont {
+            font: assets.load("fira_mono.ttf").into(),
+            font_size: FontSize::Px(16.0),
+            ..default()
+        },
+        TextColor(Color::BLACK),
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(20.0),
+            top: Val::Px(20.0),
             ..default()
         },
     ));
@@ -167,55 +241,55 @@ fn setup(
             ..default()
         })
         .with_children(|parent| {
-        parent.spawn((
-            CrosshairPart::Top,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(-1.0),
-                top: Val::Px(-(CROSSHAIR_NORMAL_GAP + CROSSHAIR_LINE_LENGTH)),
-                width: Val::Px(2.0),
-                height: Val::Px(12.0),
-                ..default()
-            },
-            BackgroundColor(Color::WHITE),
-        ));
-        parent.spawn((
-            CrosshairPart::Bottom,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(-1.0),
-                top: Val::Px(CROSSHAIR_NORMAL_GAP),
-                width: Val::Px(2.0),
-                height: Val::Px(12.0),
-                ..default()
-            },
-            BackgroundColor(Color::WHITE),
-        ));
-        parent.spawn((
-            CrosshairPart::Left,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(-(CROSSHAIR_NORMAL_GAP + CROSSHAIR_LINE_LENGTH)),
-                top: Val::Px(-1.0),
-                width: Val::Px(12.0),
-                height: Val::Px(2.0),
-                ..default()
-            },
-            BackgroundColor(Color::WHITE),
-        ));
-        parent.spawn((
-            CrosshairPart::Right,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(CROSSHAIR_NORMAL_GAP),
-                top: Val::Px(-1.0),
-                width: Val::Px(12.0),
-                height: Val::Px(2.0),
-                ..default()
-            },
-            BackgroundColor(Color::WHITE),
-        ));
-    });
+            parent.spawn((
+                CrosshairPart::Top,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-1.0),
+                    top: Val::Px(-(CROSSHAIR_NORMAL_GAP + CROSSHAIR_LINE_LENGTH)),
+                    width: Val::Px(2.0),
+                    height: Val::Px(12.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+            ));
+            parent.spawn((
+                CrosshairPart::Bottom,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-1.0),
+                    top: Val::Px(CROSSHAIR_NORMAL_GAP),
+                    width: Val::Px(2.0),
+                    height: Val::Px(12.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+            ));
+            parent.spawn((
+                CrosshairPart::Left,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-(CROSSHAIR_NORMAL_GAP + CROSSHAIR_LINE_LENGTH)),
+                    top: Val::Px(-1.0),
+                    width: Val::Px(12.0),
+                    height: Val::Px(2.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+            ));
+            parent.spawn((
+                CrosshairPart::Right,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(CROSSHAIR_NORMAL_GAP),
+                    top: Val::Px(-1.0),
+                    width: Val::Px(12.0),
+                    height: Val::Px(2.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+            ));
+        });
 
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(1.0, 2.0, 1.0))),
@@ -226,7 +300,7 @@ fn setup(
         Transform::from_xyz(0.0, 1.0, -8.0),
         Collider::cuboid(1.0, 2.0, 1.0),
         RigidBody::Kinematic,
-        StrafeMovement{
+        StrafeMovement {
             start_position: Vec3::new(0.0, 1.0, -8.0),
             distance: 3.0,
             speed: 3.0,
@@ -259,7 +333,7 @@ struct AimState {
 fn update_aim_state(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     cursor: Single<&CursorOptions>,
-    mut aim_state: ResMut<AimState>
+    mut aim_state: ResMut<AimState>,
 ) {
     let cursor_locked = cursor.grab_mode == CursorGrabMode::Locked;
     let aim_button_held = mouse_buttons.pressed(MouseButton::Right);
@@ -292,11 +366,7 @@ fn update_aim_camera(
 
     for mut projection in &mut camera_query {
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = move_toward(
-                perspective.fov,
-                target_fov,
-                max_change,
-            );
+            perspective.fov = move_toward(perspective.fov, target_fov, max_change);
         }
     }
 }
@@ -315,11 +385,8 @@ fn update_aim_sensitivity(
     let max_change = SENSITIVITY_TRANSITION_SPEED * time.delta_secs();
 
     for mut controller in &mut controller_query {
-        controller.sensitivity = move_toward(
-            controller.sensitivity,
-            target_sensitivity,
-            max_change,
-        );
+        controller.sensitivity =
+            move_toward(controller.sensitivity, target_sensitivity, max_change);
     }
 }
 
@@ -332,9 +399,7 @@ struct Health {
     maximum: f32,
 }
 
-fn despawn_defeated_enemies(
-    mut enemy_query: Query<(&Health, &mut Visibility), With<Enemy>>,
-) {
+fn despawn_defeated_enemies(mut enemy_query: Query<(&Health, &mut Visibility), With<Enemy>>) {
     for (health, mut visibility) in &mut enemy_query {
         if health.current <= 0.0 {
             *visibility = Visibility::Hidden;
@@ -342,9 +407,17 @@ fn despawn_defeated_enemies(
     }
 }
 
-fn reset_enemies (
+fn reset_enemies(
     keys: Res<ButtonInput<KeyCode>>,
-    mut enemy_query: Query<(&mut Health, &mut Transform, &mut Visibility, &StrafeMovement), With<Enemy>>,
+    mut enemy_query: Query<
+        (
+            &mut Health,
+            &mut Transform,
+            &mut Visibility,
+            &StrafeMovement,
+        ),
+        With<Enemy>,
+    >,
 ) {
     if !keys.just_pressed(KeyCode::F1) {
         return;
@@ -369,11 +442,16 @@ fn shoot(
     mut enemy_query: Query<&mut Health, With<Enemy>>,
     mut hit_marker: ResMut<HitMarkerState>,
     mut tracer: ResMut<TracerState>,
+    mut ammo: ResMut<Ammo>,
 ) {
     fire_state.cooldown = (fire_state.cooldown - time.delta_secs()).max(0.0);
 
     // Prevents shooting if player is not tabbed into game
     if cursor.grab_mode != CursorGrabMode::Locked {
+        return;
+    }
+
+    if ammo.current == 0 {
         return;
     }
 
@@ -387,6 +465,7 @@ fn shoot(
     }
 
     fire_state.cooldown = FIRE_INTERVAL;
+    ammo.current -= 1;
 
     let camera_transform = camera_query.into_inner();
     let player_entity = player_query.into_inner();
@@ -410,20 +489,14 @@ fn shoot(
 
         (forward + right * horizontal_spread + up * vertical_spread).normalize()
     };
-    let direction = Dir3:: new(direction_vector).unwrap();
+    let direction = Dir3::new(direction_vector).unwrap();
 
     let filter = SpatialQueryFilter::default().with_excluded_entities([player_entity]); // makes sure the ray does not hit the player
     let max_distance = 100.0; // max distance for ray
     let solid = true;
 
-    let hit = spatial_query.cast_ray(
-        camera_origin,
-        direction,
-        max_distance,
-        solid,
-        &filter,
-    );
-    
+    let hit = spatial_query.cast_ray(camera_origin, direction, max_distance, solid, &filter);
+
     let tracer_end = if let Some(hit_data) = &hit {
         camera_origin + direction_vector * hit_data.distance
     } else {
@@ -443,6 +516,30 @@ fn shoot(
     }
 }
 
+fn reload (
+    keys: Res<ButtonInput<KeyCode>>,
+    mut ammo: ResMut<Ammo>,
+) {
+    if keys.just_pressed(KeyCode::KeyR) {
+        ammo.current = ammo.magazine_size;
+    }
+}
+
+fn update_ammo_hud (
+    ammo: Res<Ammo>,
+    mut query: Query<&mut Text, With<AmmoText>>,
+) {
+    let Ok(mut text) = query.single_mut() else {
+        return;
+    };
+
+    text.0 = format!(
+        "Ammo: {} / {}",
+        ammo.current,
+        ammo.magazine_size
+    );
+}
+
 #[derive(Resource, Default)]
 struct TracerState {
     start: Vec3,
@@ -450,22 +547,14 @@ struct TracerState {
     remaining_time: f32,
 }
 
-fn update_tracer(
-    time: Res<Time>,
-    mut tracer: ResMut<TracerState>,
-    mut gizmos: Gizmos,
-) {
+fn update_tracer(time: Res<Time>, mut tracer: ResMut<TracerState>, mut gizmos: Gizmos) {
     if tracer.remaining_time <= 0.0 {
         return;
     }
 
     tracer.remaining_time = (tracer.remaining_time - time.delta_secs()).max(0.0);
 
-    gizmos.line(
-        tracer.start,
-        tracer.end,
-        Color::srgb(1.0, 0.75, 0.15),
-    );
+    gizmos.line(tracer.start, tracer.end, Color::srgb(1.0, 0.75, 0.15));
 }
 
 #[derive(Component)]
@@ -550,6 +639,61 @@ fn enemy_strafe(
     }
 }
 
+#[derive(Component)]
+struct DebugText;
+
+#[derive(Component)]
+struct AmmoText;
+
+#[derive(Resource)]
+struct Ammo {
+    current: u32,
+    magazine_size: u32,
+} 
+
+impl Default for Ammo {
+    fn default() -> Self {
+        Self {
+            current: 12,
+            magazine_size: 12,
+        }
+    }
+}
+
+#[derive(Component)]
+struct JumpText;
+
+fn update_jump_hud(
+    controller_query: Query<&FpsController, With<LogicalPlayer>>,
+    mut jump_query: Query<(&mut Text, &mut BackgroundColor), With<JumpText>>,
+) {
+    let Ok(controller) = controller_query.single() else {
+        return;
+    };
+
+    let Ok((mut text, mut background)) = jump_query.single_mut() else {
+        return;
+    };
+
+    text.0 = format!(
+        "Double Jump: {}",
+        if controller.air_jumps_remaining > 0 {
+            "READY"
+        } else {
+            "NONE"
+        }
+    );
+
+    background.0 = if controller.air_jumps_remaining > 0 {
+        Color::srgb(0.1, 0.5, 0.1)
+    } else {
+        Color::srgb(0.65, 0.05, 0.05)
+    };
+}
+
+#[derive(Component)]
+struct KeyLayoutText;
+
 #[derive(Resource)]
 struct MainScene {
     handle: Handle<Gltf>,
@@ -580,8 +724,7 @@ fn scene_colliders(
                 for mesh_primitive in &gltf_mesh.primitives {
                     let mesh = mesh_assets.get(&mesh_primitive.mesh).unwrap();
                     commands.spawn((
-                        Collider::trimesh_from_mesh_with_config(mesh, TrimeshFlags::all())
-                            .unwrap(),
+                        Collider::trimesh_from_mesh_with_config(mesh, TrimeshFlags::all()).unwrap(),
                         RigidBody::Static,
                         node.transform,
                     ));
@@ -619,19 +762,24 @@ fn display_text(
     mut text_query: Query<&mut Text>,
     aim_state: Res<AimState>,
 ) {
-    for (transform, velocity) in &mut controller_query {
-        for mut text in &mut text_query {
-            text.0 = format!(
-                "vel: {:.2}, {:.2}, {:.2}\npos: {:.2}, {:.2}, {:.2}\nspd: {:.2}\naiming: {}",
-                velocity.0.x,
-                velocity.0.y,
-                velocity.0.z,
-                transform.translation.x,
-                transform.translation.y,
-                transform.translation.z,
-                velocity.0.xz().length(),
-                aim_state.is_aiming,
-            );
-        }
-    }
+    let Ok((transform, velocity)) = controller_query.single() else {
+        return;
+    };
+
+    let Ok(mut text) = text_query.single_mut() else {
+        return;
+    };
+
+    text.0 = format!(
+        "Vel: {:.2}, {:.2}, {:.2}\nPos: {:.2}, {:.2}, {:.2}\nSpd: {:.2}\nAiming: {}",
+        velocity.0.x,
+        velocity.0.y,
+        velocity.0.z,
+        transform.translation.x,
+        transform.translation.y,
+        transform.translation.z,
+        velocity.0.xy().length(),
+        aim_state.is_aiming,
+    );
 }
+
